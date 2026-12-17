@@ -88,8 +88,11 @@ function createOverlay(): { overlay: Overlay; sessions: Session[]; announce: () 
             resolvedGroupId: null,
         }),
         switchSession: async (): Promise<boolean> => true,
-        // The overlay clears any switch notice through the switcher on show.
-        getSessionSwitcher: (): never => ({ clearSessionSwitchNotice: (): void => {} }) as never,
+        // The overlay clears any switch notice and flushes deferred popouts through the switcher.
+        getSessionSwitcher: (): never => ({
+            clearSessionSwitchNotice: (): void => {},
+            flushDeferredFloating: (): Promise<boolean> => Promise.resolve(false),
+        }) as never,
         // The switch overlay hides the search overlay on show; there is none here.
         getSearchOverlay: (): never => ({ hide: (): void => {} }) as never,
         getRelativeGroupId: (): undefined => undefined,

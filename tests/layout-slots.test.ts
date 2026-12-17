@@ -117,11 +117,19 @@ test('a desktop opening a session only a phone has saved keeps its own sidebars'
     assert.deepEqual(shown.right, desktopLayout('desk').right);
 });
 
-test('a phone opening a session only a desktop has saved keeps its drawers', async () => {
+test('a phone opening a session only a desktop has saved keeps its drawers and drops desktop popouts', async () => {
     await onPhone(async () => {
+        const desktopWithPopout: Layout = {
+            ...desktopLayout('b'),
+            floating: {
+                id: 'b-floating',
+                type: 'floating',
+                children: [{ id: 'popout-1', type: 'leaf', state: { type: 'markdown', state: { file: 'pop.md' } } }],
+            },
+        };
         const { plugin, applied } = createPlugin(phoneLayout('phone'), {
             a: { id: 'a', name: 'A', layout: desktopLayout('a') },
-            b: { id: 'b', name: 'B', layout: desktopLayout('b') },
+            b: { id: 'b', name: 'B', layout: desktopWithPopout },
         });
 
         await switchTo(plugin, 'b');
@@ -129,7 +137,29 @@ test('a phone opening a session only a desktop has saved keeps its drawers', asy
         const shown = applied[0] as Layout;
         assert.deepEqual(shown.main, desktopLayout('b').main);
         assert.deepEqual(shown.left, phoneLayout('phone').left, 'the drawers stay');
+        assert.equal('floating' in shown, false, 'desktop popouts do not leak onto a phone');
     });
+});
+
+test('a desktop opening a phone-only session keeps its current popout windows', async () => {
+    const deskWithPopout: Layout = {
+        ...desktopLayout('desk'),
+        floating: {
+            id: 'desk-floating',
+            type: 'floating',
+            children: [{ id: 'popout-1', type: 'leaf', state: { type: 'markdown', state: { file: 'desk-pop.md' } } }],
+        },
+    };
+    const { plugin, applied } = createPlugin(deskWithPopout, {
+        a: { id: 'a', name: 'A', layout: desktopLayout('a') },
+        b: { id: 'b', name: 'B', layout: phoneLayout('b') },
+    });
+
+    await switchTo(plugin, 'b');
+
+    const shown = applied[0] as Layout;
+    assert.deepEqual(shown.main, phoneLayout('b').main);
+    assert.deepEqual(shown.floating, deskWithPopout.floating, 'phone layout does not wipe desktop popouts');
 });
 
 test('each kind of device opens the layout it saved itself', async () => {
