@@ -317,6 +317,7 @@ export class SwitchOverlay {
 
         this.keyUpHandler = (e: KeyboardEvent): void => {
             if (!isModShiftPressed(e)) {
+                void this.host.getSessionSwitcher().flushDeferredFloating();
                 // Ensure minimum 300ms visibility
                 const elapsed = Date.now() - showTime;
                 const minDelay = Math.max(0, 300 - elapsed);
@@ -411,6 +412,7 @@ export class SwitchOverlay {
             this.unsubscribeSessions = null;
         }
         this.cleanupListeners();
+        void this.host.getSessionSwitcher().flushDeferredFloating();
     }
 
     cleanupListeners(): void {

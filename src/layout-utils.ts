@@ -3,10 +3,10 @@ import { cloneJson } from './clone-json.ts';
 /**
  * Which regions of the workspace the plugin treats as its own.
  *
- * `full` restores and compares `main` plus both sidebars. `main-only` restores
- * `main` over whatever sidebars are on screen, and must therefore compare
- * `main` alone: comparing a region that is never restored produces a dirty
- * flag that nothing can clear.
+ * `full` restores and compares `main`, both sidebars, and popout windows
+ * (`floating`). `main-only` keeps the sidebars on screen and swaps `main`
+ * (plus `floating` on desktop), so it compares those same regions: comparing
+ * a region that is never restored produces a dirty flag that nothing can clear.
  *
  * That is why the scope is a required argument rather than an optional one. It
  * used to be `restoreScope?: string`, so a caller that forgot it, or misspelt
@@ -130,6 +130,20 @@ export function nodeContainsId(node: unknown, id: string): boolean {
     return false;
 }
 
+export function hasFloatingWindows(floating: unknown): boolean {
+    if (!floating || typeof floating !== 'object') return false;
+    const obj = floating as Record<string, unknown>;
+    if (Array.isArray(obj.children)) return obj.children.length > 0;
+    return Object.keys(obj).length > 0;
+}
+
+export function stripFloatingFromLayout(layout: unknown): unknown {
+    if (!layout || typeof layout !== 'object') return layout;
+    const copy = cloneLayout(layout) as Record<string, unknown>;
+    delete copy.floating;
+    return copy;
+}
+
 export function mergeMainLayoutIntoCurrent(targetLayout: unknown, currentLayout: unknown): unknown {
     const target = cloneLayout(targetLayout) as Record<string, unknown> | undefined;
     if (!target || typeof target !== 'object' || !target.main) return target;
@@ -139,7 +153,28 @@ export function mergeMainLayoutIntoCurrent(targetLayout: unknown, currentLayout:
         : {};
 
     current.main = target.main;
-    if (typeof target.active === 'string' && nodeContainsId(target.main, target.active)) {
+
+    // Popout windows exist only on desktop. Between desktop layouts (when
+    // restoreSidebars is off), floating windows belong to the session just like
+    // main: apply the target's popouts and clear stale ones when it has none.
+    // Cross-device merges leave floating untouched so desktop popouts never
+    // leak onto a phone and a phone-only session does not close desktop ones.
+    const syncFloating = !isMobileLayout(target) && !isMobileLayout(current);
+    if (syncFloating) {
+        if (hasFloatingWindows(target.floating)) {
+            current.floating = target.floating;
+        } else {
+            delete current.floating;
+        }
+    }
+
+    if (
+        typeof target.active === 'string'
+        && (
+            nodeContainsId(target.main, target.active)
+            || (syncFloating && hasFloatingWindows(current.floating) && nodeContainsId(current.floating, target.active))
+        )
+    ) {
         current.active = target.active;
     }
     return current;
@@ -164,7 +199,9 @@ function normalizeLayoutForComparison(layout: unknown, options: LayoutComparison
     if (options.restoreScope === 'main-only' && root && typeof root === 'object') {
         const obj = root as Record<string, unknown>;
         if (obj.main) {
-            root = obj.main;
+            root = !isMobileLayout(obj) && hasFloatingWindows(obj.floating)
+                ? { main: obj.main, floating: obj.floating }
+                : { main: obj.main };
         }
     }
 

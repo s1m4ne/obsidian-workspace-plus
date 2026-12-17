@@ -145,6 +145,83 @@ test('layout utils merge main layout keeps current sidebars', function () {
     assert.equal(currentLayout.left.id, 'current-left');
 });
 
+test('layout utils merge main layout preserves desktop floating windows and floating active leaf', function () {
+    const targetLayout = {
+        main: { id: 'target-main', type: 'leaf', state: { type: 'markdown', state: { file: 'target.md' } } },
+        floating: {
+            id: 'floating-root',
+            type: 'floating',
+            children: [
+                { id: 'popout-leaf', type: 'leaf', state: { type: 'markdown', state: { file: 'popout.md' } } },
+            ],
+        },
+        active: 'popout-leaf',
+    };
+    const currentLayout = {
+        main: { id: 'current-main', type: 'leaf', state: { type: 'markdown', state: { file: 'current.md' } } },
+        left: { id: 'current-left', type: 'leaf', state: { type: 'file-explorer' } },
+    };
+
+    const merged = layoutUtils.mergeMainLayoutIntoCurrent(targetLayout, currentLayout);
+
+    assert.deepEqual(merged.floating, targetLayout.floating);
+    assert.deepEqual(merged.left, currentLayout.left);
+    assert.equal(merged.active, 'popout-leaf');
+});
+
+test('layout utils merge main layout clears stale floating windows when target has none', function () {
+    const currentLayout = {
+        main: { id: 'current-main', type: 'leaf', state: { type: 'markdown', state: { file: 'current.md' } } },
+        left: { id: 'current-left', type: 'leaf', state: { type: 'file-explorer' } },
+        floating: {
+            id: 'current-floating',
+            type: 'floating',
+            children: [
+                { id: 'old-popout', type: 'leaf', state: { type: 'markdown', state: { file: 'old.md' } } },
+            ],
+        },
+    };
+    const targetWithoutFloating = {
+        main: { id: 'target-main', type: 'leaf', state: { type: 'markdown', state: { file: 'target.md' } } },
+    };
+    const targetWithEmptyFloating = {
+        main: { id: 'target-main', type: 'leaf', state: { type: 'markdown', state: { file: 'target.md' } } },
+        floating: { id: 'empty-floating', type: 'floating', children: [] },
+    };
+
+    const mergedNone = layoutUtils.mergeMainLayoutIntoCurrent(targetWithoutFloating, currentLayout);
+    assert.equal('floating' in mergedNone, false);
+
+    const mergedEmpty = layoutUtils.mergeMainLayoutIntoCurrent(targetWithEmptyFloating, currentLayout);
+    assert.equal('floating' in mergedEmpty, false);
+});
+
+test('layout utils main-only structural comparison tracks desktop floating changes', function () {
+    const withoutPopout = {
+        main: { id: 'a-main', type: 'leaf', state: { type: 'markdown', state: { file: 'a.md' } } },
+        left: { id: 'a-left', type: 'leaf', state: { type: 'file-explorer' } },
+    };
+    const withEmptyPopout = {
+        main: { id: 'b-main', type: 'leaf', state: { type: 'markdown', state: { file: 'a.md' } } },
+        left: { id: 'b-left', type: 'leaf', state: { type: 'search' } },
+        floating: { id: 'f-empty', type: 'floating', children: [] },
+    };
+    const withPopout = {
+        main: { id: 'c-main', type: 'leaf', state: { type: 'markdown', state: { file: 'a.md' } } },
+        left: { id: 'c-left', type: 'leaf', state: { type: 'search' } },
+        floating: {
+            id: 'f-open',
+            type: 'floating',
+            children: [
+                { id: 'popout-1', type: 'leaf', state: { type: 'markdown', state: { file: 'popout.md' } } },
+            ],
+        },
+    };
+
+    assert.equal(layoutUtils.layoutsEqualStructural(withoutPopout, withEmptyPopout, { restoreScope: 'main-only' }), true);
+    assert.equal(layoutUtils.layoutsEqualStructural(withoutPopout, withPopout, { restoreScope: 'main-only' }), false);
+});
+
 test('layout utils main-only structural comparison ignores sidebar changes', function () {
     const a = {
         main: { id: 'a-main', type: 'leaf', state: { type: 'markdown', state: { file: 'a.md' } } },

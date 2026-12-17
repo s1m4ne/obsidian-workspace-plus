@@ -1,6 +1,12 @@
 import { Notice, type App } from 'obsidian';
 import { L, formatString } from '../i18n.ts';
-import { layoutSlotOf, mergeMainLayoutIntoCurrent, sessionLayoutToApply } from '../layout-utils.ts';
+import {
+    hasFloatingWindows,
+    layoutSlotOf,
+    mergeMainLayoutIntoCurrent,
+    sessionLayoutToApply,
+    stripFloatingFromLayout,
+} from '../layout-utils.ts';
 import { currentLayoutSlot } from '../utils.ts';
 import type { RestoreScope } from '../layout-utils.ts';
 import type { PluginData, SessionItem } from '../storage/default-data.ts';
@@ -29,6 +35,7 @@ export interface SessionSwitchOptions {
 
 export interface LayoutRestoreOptions {
     catchErrors?: boolean;
+    deferFloating?: boolean;
 }
 
 export interface SwitchRequest {
@@ -108,6 +115,9 @@ export class SessionSwitcher {
     private switchLockAt = 0;
     private pendingSwitchTargetId: string | null = null;
     private pendingSwitchRequest: SwitchRequest | null = null;
+    private deferredFloatingSessionId: string | null = null;
+    private deferredFloatingFlushRequested = false;
+    private deferredFloatingFlushResolvers: Array<(value: boolean) => void> = [];
     private sessionSwitchNotice: Notice | null = null;
 
     private startupSettleStartedAt = 0;
@@ -194,6 +204,11 @@ export class SessionSwitcher {
             this.pendingSwitchRequest = null;
         }
         this.pendingSwitchTargetId = null;
+        this.deferredFloatingSessionId = null;
+        this.deferredFloatingFlushRequested = false;
+        while (this.deferredFloatingFlushResolvers.length > 0) {
+            this.deferredFloatingFlushResolvers.shift()?.(false);
+        }
         this.isSwitchingSession = false;
         this.switchLockAt = 0;
         this.startupSettleStartedAt = 0;
@@ -362,7 +377,8 @@ export class SessionSwitcher {
         const opts = options || {};
         if (!layout || typeof layout !== 'object') return false;
 
-        const targetLayout = this.buildLayoutForRestore(layout);
+        const built = this.buildLayoutForRestore(layout);
+        const targetLayout = opts.deferFloating ? stripFloatingFromLayout(built) : built;
 
         try {
             await this.host.changeWorkspaceLayout(targetLayout, opts);
@@ -371,6 +387,40 @@ export class SessionSwitcher {
             if (opts.catchErrors) return false;
             throw e;
         }
+    }
+
+    /**
+     * Restore popout windows that were deferred while the switch preview
+     * overlay stayed open. Opening popouts mid-hold steals OS focus from the
+     * main window and dismisses the overlay; applying them once on release
+     * keeps rapid keyboard cycling uninterrupted.
+     */
+    flushDeferredFloating(): Promise<boolean> {
+        if (!this.deferredFloatingSessionId) return Promise.resolve(false);
+        if (this.isSwitchingSession) {
+            this.deferredFloatingFlushRequested = true;
+            return new Promise<boolean>((resolve) => {
+                this.deferredFloatingFlushResolvers.push(resolve);
+            });
+        }
+
+        const sessionId = this.deferredFloatingSessionId;
+        this.deferredFloatingSessionId = null;
+        this.deferredFloatingFlushRequested = false;
+        const resolvers = this.deferredFloatingFlushResolvers.splice(0);
+
+        const settle = (ok: boolean): boolean => {
+            for (const resolve of resolvers) resolve(ok);
+            return ok;
+        };
+
+        if (sessionId !== this.data?.activeSessionId) return Promise.resolve(settle(false));
+        const session = this.sessions[sessionId];
+        if (!session) return Promise.resolve(settle(false));
+        const targetLayout = sessionLayoutToApply(session, currentLayoutSlot());
+        if (!targetLayout) return Promise.resolve(settle(false));
+
+        return this.applyWorkspaceLayout(targetLayout, { catchErrors: true }).then(settle);
     }
 
     // --- Notices & Overlays ---
@@ -631,6 +681,12 @@ export class SessionSwitcher {
                 this.switchLockAt = 0;
                 if (!this.pendingSwitchRequest) {
                     this.pendingSwitchTargetId = null;
+                    if (
+                        this.deferredFloatingFlushRequested
+                        || (this.deferredFloatingSessionId && !this.host.getSwitchOverlay?.().overlayEl)
+                    ) {
+                        void this.flushDeferredFloating();
+                    }
                     return;
                 }
                 const next = this.pendingSwitchRequest;
@@ -709,9 +765,10 @@ export class SessionSwitcher {
         // 1. Save current session state
         const current = this.getActiveSession();
         const autoSaveOnSwitch = this.isAutoSaveOnSwitchEnabled();
+        const wasDeferredCurrent = current !== null && this.deferredFloatingSessionId === current.id;
 
         const performSwitch = async (skipCurrentSave: boolean): Promise<boolean> => {
-            if (current && !skipCurrentSave) {
+            if (current && !skipCurrentSave && !wasDeferredCurrent) {
                 this.host.commitWorkspaceToSession(current, { touchModified: true });
             }
 
@@ -722,8 +779,24 @@ export class SessionSwitcher {
 
             // 3. Apply target layout
             const targetLayout = sessionLayoutToApply(target, currentLayoutSlot());
+            const isOverlayOpen = Boolean(this.host.getSwitchOverlay?.().overlayEl);
+            const builtTarget = targetLayout ? this.buildLayoutForRestore(targetLayout) : null;
+            const hasTargetFloating = Boolean(
+                builtTarget
+                && typeof builtTarget === 'object'
+                && hasFloatingWindows((builtTarget as Record<string, unknown>).floating)
+            );
+            const deferFloating = opts.overlayMode === 'preview' && isOverlayOpen && hasTargetFloating;
+            this.deferredFloatingSessionId = deferFloating ? targetId : null;
+            if (!deferFloating) {
+                this.deferredFloatingFlushRequested = false;
+                while (this.deferredFloatingFlushResolvers.length > 0) {
+                    this.deferredFloatingFlushResolvers.shift()?.(false);
+                }
+            }
+
             const applyLayout = targetLayout
-                ? this.applyWorkspaceLayout(targetLayout)
+                ? this.applyWorkspaceLayout(targetLayout, deferFloating ? { deferFloating: true } : undefined)
                 : Promise.resolve(true);
 
             await applyLayout;
@@ -742,6 +815,7 @@ export class SessionSwitcher {
         };
 
         const shouldWarn = !autoSaveOnSwitch
+            && !wasDeferredCurrent
             && !opts.skipUnsavedWarning
             && this.isWarnOnUnsavedSwitchEnabled()
             && this.isActiveSessionDirty();
